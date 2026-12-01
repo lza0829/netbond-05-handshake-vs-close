@@ -26,6 +26,43 @@ def db():
         conn.close()
 
 
+@contextmanager
+def db_immediate():
+    """交错串行化：BEGIN IMMEDIATE 先抢写锁，末步与关闸共用一把锁。
+
+    握关对敲的两条请求在此被排成先后，谁后进门谁看到对方已落库的回执，
+    再按配网规里的唯一权威裁决——裁决结果不依赖落锁先后。
+    """
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    # 交错前水位：开闸时快照设备入网态与灯态，作废/打回按此退回
+    _ensure_column(conn, "join_sessions", "pre_join_state", "pre_join_state TEXT")
+    _ensure_column(conn, "join_sessions", "pre_lamp", "pre_lamp TEXT")
+    # 交错权威：同一重叠窗只此一个权威，默认听关闸（fail-closed）
+    _ensure_column(conn, "join_rules", "overlap_authority", "overlap_authority TEXT NOT NULL DEFAULT '听关闸'")
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
@@ -104,7 +141,34 @@ def init_schema(conn: sqlite3.Connection) -> None:
           window_sec INTEGER NOT NULL DEFAULT 120,
           contend TEXT NOT NULL DEFAULT '互斥拒开',
           rollback_default TEXT NOT NULL DEFAULT '收回凭证',
-          rotate_policy TEXT NOT NULL DEFAULT '旧证即废'
+          rotate_policy TEXT NOT NULL DEFAULT '旧证即废',
+          overlap_authority TEXT NOT NULL DEFAULT '听关闸'
+        );
+        CREATE TABLE IF NOT EXISTS overlap_receipts (
+          id INTEGER PRIMARY KEY,
+          session_id INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          role TEXT NOT NULL,
+          at TEXT NOT NULL,
+          detail TEXT,
+          FOREIGN KEY(session_id) REFERENCES join_sessions(id)
+        );
+        CREATE TABLE IF NOT EXISTS overlap_verdicts (
+          id INTEGER PRIMARY KEY,
+          session_id INTEGER NOT NULL,
+          device_id INTEGER NOT NULL,
+          authority TEXT NOT NULL,
+          ordering TEXT NOT NULL,
+          step_receipt_at TEXT,
+          close_receipt_at TEXT,
+          winner TEXT NOT NULL,
+          verdict TEXT NOT NULL,
+          cred_fate TEXT,
+          close_role TEXT,
+          at TEXT NOT NULL,
+          detail TEXT,
+          FOREIGN KEY(session_id) REFERENCES join_sessions(id)
         );
         """
     )
+    migrate(conn)

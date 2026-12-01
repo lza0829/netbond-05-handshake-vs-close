@@ -30,10 +30,16 @@ export default function Rules() {
             <option>双证宽限</option>
           </select>
         </label>
+        <label>交错权威
+          <select value={rules.overlap_authority} onChange={(e) => setRules({ ...rules, overlap_authority: e.target.value })}>
+            <option>听关闸</option>
+            <option>听握手</option>
+          </select>
+        </label>
         <button onClick={() => api("/配网规", { method: "POST", body: JSON.stringify(rules) }).then(load).catch((e) => setErr(String(e.message || e)))}>保存</button>
       </div>
       {err && <div className="err">{err}</div>}
-      <p className="mono">当前：窗{rules.window_sec}s · {rules.contend} · {rules.rollback_default} · {rules.rotate_policy}</p>
+      <p className="mono">当前：窗{rules.window_sec}s · {rules.contend} · {rules.rollback_default} · {rules.rotate_policy} · {rules.overlap_authority}</p>
     </div>
   );
 }
